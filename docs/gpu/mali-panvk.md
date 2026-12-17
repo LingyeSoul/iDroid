@@ -50,9 +50,15 @@ the user chooses PanVK over a working vendor driver.
 
 ## Building
 
+PanVK is not built in-tree. `scripts/build-gpu.sh driver` builds Turnip by default and packs
+`libvulkan_panfrost.so` only from `PANVK=FILE`; it refuses to package the driver without
+`PANVK_NOTICES=FILE`, which becomes part of the app's notices. Download an Android release zip
+from `JimVulkan/mali-panvk` (for example `mali-panvk-27.0.0-devel-r11.zip`), verify its sha256
+against the release notes, and pass the `libvulkan_panfrost.so` and `NOTICE.txt` from it.
+
 Follow the standard GPU build instructions in [gpu/README.md](../../gpu/README.md) to build the
-GPU host and Metal bundle, and pass a prebuilt `libvulkan_panfrost.so` with its license notices
-to `scripts/build-gpu.sh driver`:
+GPU host and Metal bundle, and pass the prebuilt driver and notices to
+`scripts/build-gpu.sh driver`:
 
 ```sh
 scripts/build-gpu.sh lib bundle host
