@@ -88,8 +88,47 @@ public class GpuDriverTest {
         checkAttempt(recovered.get(0), Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
     }
 
+    private static void checkDriverOrder() {
+        List<Gpu.Driver> bundled = Arrays.asList(
+                Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK);
+        // Auto tries the device's own driver first: a usable system driver is not passed over
+        // for PanVK, even when a previous explicit PanVK boot was remembered.
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.AUTO, false,
+                Arrays.asList("panvk", "current"), "current")
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
+            throw new AssertionError("auto system first");
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.AUTO, false,
+                Arrays.asList("panvk", "current", "small"), "current")
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
+            throw new AssertionError("auto system first with a saved PanVK mode");
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.AUTO, false,
+                Arrays.asList("panvk", "old"), "current")
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
+            throw new AssertionError("stale PanVK record");
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.PANVK, false,
+                Arrays.asList("system", "current"), "current")
+                .equals(Arrays.asList(Gpu.Driver.PANVK, Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP)))
+            throw new AssertionError("chosen PanVK");
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.SYSTEM, true,
+                Arrays.asList("panvk", "current"), "current")
+                .equals(Arrays.asList(Gpu.Driver.SYSTEM, Gpu.Driver.TURNIP, Gpu.Driver.PANVK)))
+            throw new AssertionError("chosen system");
+        if (!Gpu.orderDrivers(bundled, Gpu.DriverMode.AUTO, true,
+                java.util.Collections.emptyList(), "current")
+                .equals(Arrays.asList(Gpu.Driver.TURNIP, Gpu.Driver.SYSTEM, Gpu.Driver.PANVK)))
+            throw new AssertionError("Turnip SoC preference");
+
+        // Auto offers PanVK only on a Mali kbase (or when the user chose it), and never
+        // without a packaged driver.
+        if (!Gpu.includePanvk(true, true, Gpu.DriverMode.AUTO)) throw new AssertionError("Mali auto");
+        if (Gpu.includePanvk(true, false, Gpu.DriverMode.AUTO)) throw new AssertionError("non-Mali auto");
+        if (!Gpu.includePanvk(true, false, Gpu.DriverMode.PANVK)) throw new AssertionError("chosen PanVK");
+        if (Gpu.includePanvk(false, true, Gpu.DriverMode.AUTO)) throw new AssertionError("unpackaged PanVK");
+    }
+
     public static void main(String[] args) throws Exception {
         checkAttempts();
+        checkDriverOrder();
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

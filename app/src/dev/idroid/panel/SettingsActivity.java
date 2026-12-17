@@ -36,6 +36,7 @@ import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * The app's settings: what the launcher's shortcut opens (a long press on the app's icon,
@@ -506,15 +507,19 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
-        if (Gpu.carriesTurnip(this)) {
+        if (Gpu.carriesBundledDriver(this)) {
+            List<Gpu.DriverMode> modes = Gpu.driverModes(this);
             Gpu.DriverMode driver = Gpu.DriverMode.current(this);
+            if (!modes.contains(driver)) driver = Gpu.DriverMode.AUTO;
             Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
             LinearLayout gpu = group(getString(R.string.settings_advanced_graphics));
-            row(gpu, getString(R.string.settings_gpu_driver), getString(driver.label),
-                    v -> chooseDriverMode(driver));
-            ui.row(gpu, getString(R.string.settings_turnip_mode),
-                    getString(R.string.settings_turnip_detail, getString(mode.label)),
-                    R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
+            final Gpu.DriverMode shown = driver;
+            row(gpu, getString(R.string.settings_gpu_driver), getString(shown.label),
+                    v -> chooseDriverMode(shown));
+            if (Gpu.carriesTurnip(this))
+                ui.row(gpu, getString(R.string.settings_turnip_mode),
+                        getString(R.string.settings_turnip_detail, getString(mode.label)),
+                        R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
     }
@@ -770,11 +775,12 @@ public final class SettingsActivity extends Activity {
     }
 
     private void chooseDriverMode(Gpu.DriverMode current) {
-        Gpu.DriverMode[] modes = Gpu.DriverMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
-        ui.choose(getString(R.string.settings_gpu_driver), labels, current.ordinal(), which -> {
-            modes[which].save(this);
+        List<Gpu.DriverMode> modes = Gpu.driverModes(this);
+        String[] labels = new String[modes.size()];
+        for (int i = 0; i < modes.size(); i++) labels[i] = getString(modes.get(i).label);
+        int selected = Math.max(0, modes.indexOf(current));
+        ui.choose(getString(R.string.settings_gpu_driver), labels, selected, which -> {
+            modes.get(which).save(this);
             render();
         });
     }

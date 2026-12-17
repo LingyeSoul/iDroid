@@ -16,6 +16,11 @@
 //
 // Where IDROID_VULKAN_ADAPT is set (gpu-host --adapt), the loader's functions are answered
 // through vulkan_adapt.c, which shows a Vulkan 1.1 or 1.2 driver to the runtime as a 1.3 one.
+//
+// Device extensions the driver advertises but cannot honor are hidden from enumeration:
+// IDROID_VULKAN_HIDE_EXTENSIONS lists names (comma separated), and
+// IDROID_VULKAN_HIDE_FEEDBACK_LOOP=1 (default when IDROID_VULKAN_DRIVER_NAME is PanVK)
+// hides the attachment feedback loop extensions.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -32,8 +37,104 @@
 static PFN_vkGetInstanceProcAddr target;
 static PFN_vkGetPhysicalDeviceProperties2 real_get_props2;
 static PFN_vkCreateDevice real_create_device;
+static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_ext;
 static int require_panvk;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+#define HIDDEN_EXTENSION_MAX 16
+#define HIDDEN_EXTENSION_NAME_MAX 256
+static char hidden_extensions[HIDDEN_EXTENSION_MAX][HIDDEN_EXTENSION_NAME_MAX];
+static int hidden_extension_count;
+
+static void add_hidden_extension(const char* name, size_t len) {
+    while (len > 0 && (*name == ' ' || *name == '\t')) {
+        name++;
+        len--;
+    }
+    while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '\t')) len--;
+    if (len == 0) return;
+    if (len >= HIDDEN_EXTENSION_NAME_MAX) {
+        fprintf(stderr, "libidroid_vulkan: hidden extension name too long: %.*s\n",
+                (int)len, name);
+        return;
+    }
+    for (int i = 0; i < hidden_extension_count; i++) {
+        if (strlen(hidden_extensions[i]) == len &&
+            strncmp(hidden_extensions[i], name, len) == 0) return;
+    }
+    if (hidden_extension_count >= HIDDEN_EXTENSION_MAX) {
+        fprintf(stderr, "libidroid_vulkan: too many hidden extensions; ignoring %.*s\n",
+                (int)len, name);
+        return;
+    }
+    memcpy(hidden_extensions[hidden_extension_count], name, len);
+    hidden_extensions[hidden_extension_count][len] = '\0';
+    hidden_extension_count++;
+}
+
+static void load_hidden_extensions(int default_feedback_loop) {
+    const char* list = getenv("IDROID_VULKAN_HIDE_EXTENSIONS");
+    if (list) {
+        for (const char* p = list; *p;) {
+            const char* comma = strchr(p, ',');
+            size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            add_hidden_extension(p, len);
+            if (!comma) break;
+            p = comma + 1;
+        }
+    }
+    const char* feedback = getenv("IDROID_VULKAN_HIDE_FEEDBACK_LOOP");
+    int hide_feedback = default_feedback_loop;
+    if (feedback) hide_feedback = feedback[0] != '\0' && strcmp(feedback, "0") != 0;
+    if (hide_feedback) {
+        add_hidden_extension("VK_EXT_attachment_feedback_loop_layout",
+                             strlen("VK_EXT_attachment_feedback_loop_layout"));
+        add_hidden_extension("VK_EXT_attachment_feedback_loop_dynamic_state",
+                             strlen("VK_EXT_attachment_feedback_loop_dynamic_state"));
+    }
+}
+
+static int is_hidden_extension(const char* name) {
+    for (int i = 0; i < hidden_extension_count; i++) {
+        if (strcmp(hidden_extensions[i], name) == 0) return 1;
+    }
+    return 0;
+}
+
+static VkResult VKAPI_CALL shim_enumerate_device_extension_properties(
+    VkPhysicalDevice pd, const char* layer, uint32_t* n, VkExtensionProperties* out) {
+    if (!real_enum_device_ext) return VK_ERROR_INITIALIZATION_FAILED;
+    if (layer) return real_enum_device_ext(pd, layer, n, out);
+    uint32_t total = 0;
+    VkResult r = real_enum_device_ext(pd, layer, &total, NULL);
+    if (r != VK_SUCCESS) return r;
+    VkExtensionProperties* tmp =
+        total ? (VkExtensionProperties*)malloc(total * sizeof(*tmp)) : NULL;
+    if (total && !tmp) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint32_t got = total;
+    if (tmp) r = real_enum_device_ext(pd, layer, &got, tmp);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        free(tmp);
+        return r;
+    }
+    uint32_t filtered = 0;
+    for (uint32_t i = 0; i < got; i++)
+        if (!is_hidden_extension(tmp[i].extensionName)) filtered++;
+    if (!out) {
+        *n = filtered;
+    } else {
+        uint32_t cap = *n, k = 0;
+        for (uint32_t i = 0; i < got; i++) {
+            if (is_hidden_extension(tmp[i].extensionName)) continue;
+            if (k < cap) out[k] = tmp[i];
+            k++;
+        }
+        *n = k < cap ? k : cap;
+        r = filtered > cap ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    free(tmp);
+    return r;
+}
 
 #if defined(__LP64__)
 typedef void* (*MapperGetInstanceFn)(void);
@@ -86,6 +187,7 @@ static void open_loader(void) {
     const char* name = getenv("IDROID_VULKAN_DRIVER_NAME");
     if (!name) name = "libvulkan_freedreno.so";
     require_panvk = strcmp(name, "libvulkan_panfrost.so") == 0;
+    load_hidden_extensions(require_panvk);
     void* loader = NULL;
     if (dir && hooks)
         loader = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hooks, dir,
@@ -130,6 +232,11 @@ vkGetInstanceProcAddr(VkInstance instance, const char* name) {
     pthread_once(&once, open_loader);
     if (!target) return NULL;
     PFN_vkVoidFunction fn = target(instance, name);
+    if (hidden_extension_count > 0 && fn && name &&
+        strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
+        real_enum_device_ext = (PFN_vkEnumerateDeviceExtensionProperties)fn;
+        return (PFN_vkVoidFunction)shim_enumerate_device_extension_properties;
+    }
     if (require_panvk && fn && name && strcmp(name, "vkCreateDevice") == 0) {
         real_create_device = (PFN_vkCreateDevice)fn;
         real_get_props2 =
