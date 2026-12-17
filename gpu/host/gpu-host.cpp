@@ -3831,6 +3831,10 @@ static void exit_on_sigterm() {
 // (vulkan_adapt.c): a 1.1 or 1.2 driver (Mali-G78's r38p0 on the Exynos 2100, 1.1) is shown
 // to the runtime as a 1.3 driver, with what 1.3 made core done through its extensions or by the
 // adapter.
+//
+// Extension overrides (IDROID_VULKAN_HIDE_EXTENSIONS or IDROID_VULKAN_HIDE_FEEDBACK_LOOP=1)
+// load the same shim without a custom driver or adapter, so the normal system driver's
+// extensions can be filtered too.
 static bool use_driver(const char* dir, bool adapt) {
   char exe[4096];
   ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
@@ -3849,7 +3853,8 @@ static bool use_driver(const char* dir, bool adapt) {
   if (adapt) setenv("IDROID_VULKAN_ADAPT", "1", 1);
   setenv("LD_PRELOAD", shim.c_str(), 1);
   if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
-    fprintf(stderr, "gpu-host: %s: %s\n", dir ? "--driver" : "--adapt", dlerror());
+    fprintf(stderr, "gpu-host: %s: %s\n",
+            dir ? "--driver" : adapt ? "--adapt" : "extension filter", dlerror());
     return false;
   }
   if (dir) fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
@@ -3869,6 +3874,16 @@ static void start_binder_pool() {
   auto start = reinterpret_cast<void (*)()>(dlsym(lib, "ABinderProcess_startThreadPool"));
   if (set_max) set_max(2);
   if (start) start();
+}
+
+// True when an extension-filter override is explicitly requested.
+static bool extension_filter_requested() {
+  const char* list = getenv("IDROID_VULKAN_HIDE_EXTENSIONS");
+  for (const char* p = list; p && *p; p++) {
+    if (*p != ',' && *p != ' ' && *p != '\t') return true;
+  }
+  const char* feedback = getenv("IDROID_VULKAN_HIDE_FEEDBACK_LOOP");
+  return feedback && *feedback && strcmp(feedback, "0") != 0;
 }
 
 // Parses a positive wait in milliseconds; false on a malformed or out-of-range value.
@@ -3976,7 +3991,7 @@ int main(int argc, char** argv) {
         ? kPresentDrawnPanVkMs : kPresentDrawnMs;
   }
   const char* path = argv[arg];
-  if ((driver || adapt) && !use_driver(driver, adapt)) return 1;
+  if ((driver || adapt || extension_filter_requested()) && !use_driver(driver, adapt)) return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;

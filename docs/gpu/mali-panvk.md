@@ -24,9 +24,19 @@ the user chooses PanVK over a working vendor driver.
    `VkPhysicalDeviceDriverProperties::driverID == VK_DRIVER_ID_MESA_PANVK` in `vkCreateDevice`
    so a silent `libadrenotools` fallback to the vendor driver cannot enter the phone's
    small-floor PanVK path. It also hides device extensions a driver advertises but cannot
-   honor: the attachment feedback loop extensions by default for PanVK
+   honor. The attachment feedback loop extensions
+   (`VK_EXT_attachment_feedback_loop_layout` and
+   `VK_EXT_attachment_feedback_loop_dynamic_state`) are hidden by default for PanVK
    (`IDROID_VULKAN_HIDE_FEEDBACK_LOOP=0` keeps them; `=1` hides them for any driver), plus any
-   comma-separated names in `IDROID_VULKAN_HIDE_EXTENSIONS`.
+   comma-separated names in `IDROID_VULKAN_HIDE_EXTENSIONS`. Enabled defaults take the first
+   table entries so a long custom list cannot drop them; custom names fill the rest. Setting
+   either override explicitly makes `gpu-host` load the shim for a system-driver attempt too,
+   without `--driver` or `--adapt`.
+   PanVK 27.0.0-devel-r10 on Mali-G715 advertises both feedback-loop extensions, while
+   metal2vulkan's feedback-loop render path is not part of the validated PanVK path; hiding
+   them selects the render-pass/subpass fallback documented under "In-place attachment reads"
+   in `gpu/README.md`. This is a conservative workaround rather than a conformance claim:
+   re-test future PanVK releases with `IDROID_VULKAN_HIDE_FEEDBACK_LOOP=0`.
 3. **Zero-copy MediaTek `AHardwareBuffer` display (`gpu/host/display_out.hpp`):**
    When running on PanVK, `DisplayOut` allocates linear uncompressed `AImageReader` buffers
    (`GPU_FRAMEBUFFER | GPU_SAMPLED_IMAGE | CPU_READ_OFTEN`, without `COMPOSER_OVERLAY`) and
@@ -42,7 +52,10 @@ the user chooses PanVK over a working vendor driver.
 5. **Present wait ceiling (`gpu/host/gpu-host.cpp`):**
    PanVK submits in bursts, so a frame's picture can arrive after the default 50 ms wait. The
    host uses a 250 ms ceiling when `IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so`; other
-   drivers keep 50 ms. `--present-wait-ms MS` (or `IDROID_PRESENT_WAIT_MS`) overrides either.
+   drivers keep 50 ms. The value gives a burst headroom while bounding stale-present latency
+   (and is keyed on the driver rather than the GPU model); `--present-wait-ms MS` (or
+   `IDROID_PRESENT_WAIT_MS`) overrides either. The test run on MT6985 reached 120 fps with
+   zero dropped frames.
 6. **Host-memory imports on a Mali that does not snoop (`gpu/patches/metal2vulkan`):**
    PanVK on a Mali whose kbase runs `COHERENCY_NONE` (MediaTek's Mali-G610) offers a host
    pointer only cached, non-coherent memory types. `metal2vulkan-runtime` takes those imports
