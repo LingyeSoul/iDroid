@@ -10,6 +10,8 @@
 #   libadrenotools  the loading of another Vulkan driver in place of the device's (gpu-host
 #                   --driver; with its submodule, linkernsbypass)
 #   mesa            Mesa, for Turnip: that driver, for the Adreno 6xx and 7xx
+#   panvk           JimVulkan/mali-panvk: Mesa's PanVK for ARM Mali on kbase, the driver for
+#                   Mali GPUs whose own driver is below metal2vulkan's floor
 #
 # This tree's changes to a source are a series of patches in gpu/patches/NAME/: unnumbered
 # <slug>.patch files (one change each, written by git format-patch and applied by git am),

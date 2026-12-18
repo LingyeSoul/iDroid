@@ -16,9 +16,9 @@ the user chooses PanVK over a working vendor driver.
    took the device are remembered for the same package and system. The driver runs with
    `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` and, at the small floor, `M2V_SMALL_FLOOR=1`
    (512-thread compute workgroups and optional `shaderOutputLayer`;
-   `shaderOutputViewportIndex` is already optional in `metal2vulkan`'s floor). Tested with
-   `JimVulkan/mali-panvk` `mali-panvk-27.0.0-devel-r10` (Mesa 27 over stock `/dev/mali0`
-   `mali_kbase`).
+   `shaderOutputViewportIndex` is already optional in `metal2vulkan`'s floor). The package
+   builds `JimVulkan/mali-panvk` `mali-panvk-27.0.0-devel-r11` (Mesa 27.0.0-devel-f434375
+   over stock `/dev/mali0` `mali_kbase`), pinned in `gpu/sources.lock`.
 2. **Driver identity check and extension filtering (`gpu/host/vulkan_shim.c`):**
    When `IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so`, `vulkan_shim.c` verifies
    `VkPhysicalDeviceDriverProperties::driverID == VK_DRIVER_ID_MESA_PANVK` in `vkCreateDevice`
@@ -32,7 +32,7 @@ the user chooses PanVK over a working vendor driver.
    table entries so a long custom list cannot drop them; custom names fill the rest. Setting
    either override explicitly makes `gpu-host` load the shim for a system-driver attempt too,
    without `--driver` or `--adapt`.
-   PanVK 27.0.0-devel-r10 on Mali-G715 advertises both feedback-loop extensions, while
+   PanVK 27.0.0-devel on Mali-G715 advertises both feedback-loop extensions, while
    metal2vulkan's feedback-loop render path is not part of the validated PanVK path; hiding
    them selects the render-pass/subpass fallback documented under "In-place attachment reads"
    in `gpu/README.md`. This is a conservative workaround rather than a conformance claim:
@@ -65,19 +65,25 @@ the user chooses PanVK over a working vendor driver.
 
 ## Building
 
-PanVK is not built in-tree. `scripts/build-gpu.sh driver` builds Turnip by default and packs
-`libvulkan_panfrost.so` only from `PANVK=FILE`; it refuses to package the driver without
-`PANVK_NOTICES=FILE`, which becomes part of the app's notices. Download an Android release zip
-from `JimVulkan/mali-panvk` (for example `mali-panvk-27.0.0-devel-r11.zip`), verify its sha256
-against the release notes, and pass the `libvulkan_panfrost.so` and `NOTICE.txt` from it.
+`JimVulkan/mali-panvk` is pinned as `panvk` in `gpu/sources.lock` and built like Turnip by
+`scripts/build-gpu.sh driver`: its host tools (`mesa_clc`, `vtn_bindgen2`, `panfrost_compile`)
+with the host's LLVM, then `libvulkan_panfrost.so` for Android arm64 into `build/gpu/driver`,
+beside `libvulkan_freedreno.so`, `libidroid_vulkan.so` and libadrenotools' hooks. `build-apk.sh`
+packs them all, and the APK workflow fails if `libvulkan_panfrost.so` is missing.
 
-Follow the standard GPU build instructions in [gpu/README.md](../../gpu/README.md) to build the
-GPU host and Metal bundle, and pass the prebuilt driver and notices to
-`scripts/build-gpu.sh driver`:
+The build needs Linux (WSL works), Android NDK r29 or newer, Meson 1.4+, Ninja, Python 3.10+
+with mako, packaging and pyyaml, pkg-config, glslangValidator 12.2+, SPIRV-Tools 2024.1 or
+newer, and clang, LLVM, libclc and the SPIR-V LLVM translator of one major version (LLVM 21
+was tested upstream; the APK workflow installs LLVM 20 and SPIRV-Tools 2025.1 from Ubuntu
+24.04's `noble-updates`). Its first configure fetches libdrm, zlib and expat through Meson's
+wraps, so it needs network access.
 
 ```sh
-scripts/build-gpu.sh lib bundle host
-PANVK=/path/to/libvulkan_panfrost.so PANVK_NOTICES=/path/to/NOTICE.txt \
-    scripts/build-gpu.sh driver
-scripts/build.sh && scripts/build-apk.sh
+scripts/gpu-sources.sh panvk
+scripts/build-gpu.sh driver
 ```
+
+`PANVK=FILE` with `PANVK_NOTICES=FILE` still packages a `libvulkan_panfrost.so` built elsewhere
+and its notices instead; `build-gpu.sh` refuses to package the driver without the notices.
+The notices from `android/NOTICE.txt` are collected into `build/gpu/driver/LICENSES.txt`, which
+`build-apk.sh` appends to the app's `assets/NOTICES.txt`.

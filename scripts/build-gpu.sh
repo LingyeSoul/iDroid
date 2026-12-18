@@ -19,19 +19,21 @@
 #   record  record-device (gpu/record), which writes the record of a device's answers that
 #           ikernel --gpu-record reads: build/gpu/host/bin/record-device.
 #   shim    libidroid_vulkan.so alone (with libadrenotools' hooks), in build/gpu/driver: what
-#           gpu-host --adapt loads, without Turnip (the driver part builds it too).
+#           gpu-host --adapt loads, without Turnip or PanVK (the driver part builds them too).
 #   driver  what gpu-host --driver takes, where the device's own driver is below metal2vulkan's
-#           floor (Qualcomm's for the Adreno 740: no shaderInt64): Mesa's Turnip built for Android
-#           on KGSL, libidroid_vulkan.so (gpu/host/vulkan_shim.c) and libadrenotools' hooks, in
-#           build/gpu/driver, which build-apk.sh packs beside the host. Needs Meson, Python's mako,
-#           packaging and pyyaml, flex, bison, glslangValidator and a compiler for this machine
-#           (Mesa builds tools of its own with it), and CMake. TURNIP=FILE takes a
-#           libvulkan_freedreno.so built elsewhere, with TURNIP_NOTICES=FILE, its notices (the
-#           Mesa it was built from, and the copyright notices and terms of what is built into
-#           it), which LICENSES.txt carries in place of those this build collects.
-#           PanVK is not built here: PANVK=FILE takes a prebuilt libvulkan_panfrost.so made
-#           elsewhere with PANVK_NOTICES=FILE, its notices, which LICENSES.txt carries and
-#           build_driver refuses to package without; no PANVK means no libvulkan_panfrost.so.
+#           floor: Mesa's Turnip for the Adreno on KGSL, Mesa's PanVK for ARM Mali on kbase,
+#           libidroid_vulkan.so (gpu/host/vulkan_shim.c) and libadrenotools' hooks, in
+#           build/gpu/driver, which build-apk.sh packs beside the host. Turnip needs Meson,
+#           Python's mako, packaging and pyyaml, flex, bison, glslangValidator, a compiler for
+#           this machine (Mesa builds tools of its own with it) and CMake; PanVK needs Linux,
+#           the NDK's arm64 compiler, Meson, Ninja, Python's mako, packaging and pyyaml,
+#           glslangValidator, pkg-config, clang, LLVM, libclc and the SPIR-V LLVM translator of
+#           one major version, and SPIRV-Tools 2024.1 or newer for its host tools. TURNIP=FILE
+#           takes a libvulkan_freedreno.so built elsewhere, with TURNIP_NOTICES=FILE, its
+#           notices (the Mesa it was built from, and the copyright notices and terms of what is
+#           built into it), which LICENSES.txt carries in place of those this build collects;
+#           PANVK=FILE and PANVK_NOTICES=FILE do the same for PanVK. Without them the pinned
+#           sources (work/src/mesa, work/src/panvk) are built.
 set -eu
 . "$(dirname "$0")/../gpu/env.sh"
 DIST=$GPU_OUT/dist
@@ -253,7 +255,7 @@ build_driver() {
         fi
         cp "$PANVK" "$D/libvulkan_panfrost.so"
     else
-        rm -f "$D/libvulkan_panfrost.so"
+        build_panvk "$D"
     fi
     {
         if [ -n "${TURNIP:-}" ]; then
@@ -267,6 +269,9 @@ build_driver() {
         if [ -n "${PANVK:-}" ]; then
             echo "== PanVK (libvulkan_panfrost.so), built elsewhere"
             cat "$PANVK_NOTICES"; echo
+        else
+            echo "== PanVK $(cat "$GPU_SRC/panvk/VERSION" 2>/dev/null) (libvulkan_panfrost.so, JimVulkan/mali-panvk)"
+            cat "$GPU_SRC/panvk/android/NOTICE.txt"; echo
         fi
         shim_notices
     } > "$D/LICENSES.txt"
@@ -341,6 +346,25 @@ CROSS
     logged "$M/configure.log" meson configure "$M/build" -Dandroid-strict=false
     logged "$M/ninja.log" ninja -C "$M/build" src/freedreno/vulkan/libvulkan_freedreno.so
     "$NDK_BIN/llvm-strip" -o "$1/libvulkan_freedreno.so" "$M/build/src/freedreno/vulkan/libvulkan_freedreno.so"
+}
+
+# PanVK, Mesa's Vulkan driver for ARM Mali on kbase, from the pinned JimVulkan/mali-panvk tree:
+# its host tools first (mesa_clc, vtn_bindgen2, panfrost_compile), which need clang, LLVM,
+# libclc and the SPIR-V LLVM translator of one major version, then libvulkan_panfrost.so for
+# Android arm64. Linux only, as the upstream build.sh is (host tools need LLVM).
+build_panvk() {
+    local P=$GPU_SRC/panvk
+    if [ ! -f "$P/build.sh" ]; then
+        echo "build-gpu.sh: no $P/build.sh: run scripts/gpu-sources.sh panvk" >&2
+        exit 1
+    fi
+    logged "$GPU_OUT/panvk-build.log" \
+        env BUILD_DIR=build-android GRALLOC=1 sh "$P/build.sh" "$NDK"
+    if [ ! -f "$P/build-android/libvulkan_panfrost.so" ]; then
+        echo "build-gpu.sh: $P/build.sh finished without build-android/libvulkan_panfrost.so" >&2
+        exit 1
+    fi
+    cp "$P/build-android/libvulkan_panfrost.so" "$1/libvulkan_panfrost.so"
 }
 
 [ $# -gt 0 ] || set -- lib bundle host
