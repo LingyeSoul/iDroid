@@ -19,7 +19,10 @@ the user chooses PanVK over a working vendor driver.
    `shaderOutputViewportIndex` is already optional in `metal2vulkan`'s floor). Tested with
    `JimVulkan/mali-panvk` `mali-panvk-27.0.0-devel-r10` (Mesa 27 over stock `/dev/mali0`
    `mali_kbase`); the package builds `mali-panvk-27.0.0-devel-r11` (Mesa 27.0.0-devel-f434375),
-   pinned in `gpu/sources.lock`.
+   pinned in `gpu/sources.lock`, with `gpu/patches/panvk/` creating a submission's CSF sync
+   file at submit time on arch 11 and older (where r11's lazy sync file was not tested;
+   made only when exported, the acquire fence of a present did not signal on Mali-G715's
+   kbase).
 2. **Driver identity check and extension filtering (`gpu/host/vulkan_shim.c`):**
    When `IDROID_VULKAN_DRIVER_NAME=libvulkan_panfrost.so`, `vulkan_shim.c` verifies
    `VkPhysicalDeviceDriverProperties::driverID == VK_DRIVER_ID_MESA_PANVK` in `vkCreateDevice`
@@ -41,10 +44,11 @@ the user chooses PanVK over a working vendor driver.
 3. **Zero-copy MediaTek `AHardwareBuffer` display (`gpu/host/display_out.hpp`):**
    When running on PanVK, `DisplayOut` allocates linear uncompressed `AImageReader` buffers
    (`GPU_FRAMEBUFFER | GPU_SAMPLED_IMAGE | CPU_READ_OFTEN`, without `COMPOSER_OVERLAY`) and
-   waits on PanVK's acquire fence (`poll` with `EINTR` retry; timed-out frames are returned
-   via `AImage_deleteAsync` without publishing) before handing the buffer to the app,
-   avoiding black frames on MediaTek SurfaceFlinger while keeping hardware AFBC enabled on
-   internal offscreen render targets.
+   waits on PanVK's acquire fence before handing the buffer to the app: a slow frame (the
+   first after boot, above all) is waited for while the app shows the layer, and a frame is
+   only returned via `AImage_deleteAsync` (without publishing) once the app or its reader has
+   gone, avoiding black frames on MediaTek SurfaceFlinger while keeping hardware AFBC enabled
+   on internal offscreen render targets.
 4. **Runtime tuning (`app/src/dev/idroid/panel/Gpu.java`):**
    - Keeps refresh rate at 60 Hz only when running under `M2V_SMALL_FLOOR=1` (e.g. 2-core
      Mali-G57); GPUs that pass the standard floor keep native high refresh rates (e.g. 120 Hz).

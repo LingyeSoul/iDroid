@@ -146,7 +146,10 @@ class DisplayOut {
     AImageReader* discard = next;
     std::vector<AHardwareBuffer*> drop;
     {
-      std::lock_guard<std::mutex> hold(lock_);
+      std::unique_lock<std::mutex> hold(lock_);
+      // A frame may still be waiting on the old reader's acquire fence. It stops waiting
+      // once the link is gone; do not destroy the reader under it.
+      fence_waits_done_.wait(hold, [&] { return fence_waits_ == 0; });
       next_reader_ = nullptr;
       if (replaced) {
         discard = reader_;
@@ -238,22 +241,71 @@ class DisplayOut {
       return;
     }
     // PanVK's acquire fence is not always signalled cleanly across MediaTek SurfaceFlinger;
-    // wait here and publish without a fence only once the fence has signalled.
+    // wait here and publish without a fence only once the fence has signalled. A frame's GPU
+    // work can take longer than a short timeout (the first frame after boot above all);
+    // dropping it then leaves a still screen black for good. Keep waiting while the app shows
+    // this reader, letting the display link run, and only let the frame go when it no longer is.
     if (panvk_ && fence >= 0) {
       pollfd p = {fence, POLLIN, 0};
       int waited;
       do {
         p.revents = 0;
-        waited = poll(&p, 1, 200);
+        waited = poll(&p, 1, 0);
       } while (waited < 0 && errno == EINTR);
-      if (waited <= 0 || !(p.revents & POLLIN)) {
-        if (++failures_ <= 5) say_("the display: PanVK acquire fence did not signal (%d)", waited);
-        AImage_deleteAsync(image, fence);
+      if (waited > 0 && (p.revents & POLLIN)) {
+        close(fence);
+        fence = -1;
+      } else if (waited < 0 || (waited > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) ||
+                 link_ < 0 || !showing_ || hidden_) {
+        if (++failures_ <= 5) say_("the display: PanVK acquire fence failed (%d)", waited);
+        if (retired_ && source == reader_)
+          close(fence);
+        else
+          AImage_deleteAsync(image, fence);
         ++dropped_;
         return;
+      } else {
+        ++fence_waits_;
+        bool signalled = false;
+        bool failed = false;
+        bool left = false;
+        for (;;) {
+          hold.unlock();
+          p.revents = 0;
+          do {
+            waited = poll(&p, 1, 100);
+          } while (waited < 0 && errno == EINTR);
+          hold.lock();
+          if (waited > 0 && (p.revents & POLLIN)) {
+            signalled = true;
+            break;
+          }
+          if (waited < 0 || (waited > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+            failed = true;
+            break;
+          }
+          if (source != reader_ || retired_ || link_ < 0 || !showing_ || hidden_) {
+            left = true;
+            break;
+          }
+        }
+        if (--fence_waits_ == 0) fence_waits_done_.notify_all();
+        if (signalled) {
+          close(fence);
+          fence = -1;
+        } else {
+          if (++failures_ <= 5) {
+            if (failed) say_("the display: PanVK acquire fence failed (%d)", waited);
+            else if (left) say_("the display: PanVK acquire fence was still pending when the app left");
+          }
+          if (retired_ && source == reader_)
+            close(fence);
+          else
+            AImage_deleteAsync(image, fence);
+          ++dropped_;
+          return;
+        }
       }
-      close(fence);
-      fence = -1;
     }
     AHardwareBuffer* buffer = nullptr;
     if (link_ < 0 || !showing_ || hidden_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
@@ -474,6 +526,8 @@ class DisplayOut {
   AImageReader* reader_ = nullptr;
   AImageReader* next_reader_ = nullptr;
   std::condition_variable image_released_;
+  std::condition_variable fence_waits_done_;
+  int fence_waits_ = 0;
   int link_ = -1;
   bool showing_ = false;
   bool hidden_by_app_ = false;  // compatible app explicitly sent kDisplayShowing(0)

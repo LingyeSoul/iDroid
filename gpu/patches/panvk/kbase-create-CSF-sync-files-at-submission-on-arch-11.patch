@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LingyeSoul <57278745+LingyeSoul@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 18:26:18 +0800
+Subject: [PATCH] kbase: create CSF sync files at submission on arch 11 and
+ older
+
+r11 creates a submission's sync file only when one is exported. That change was tested on arch 12 and newer, not on arch 11 (Mali-G715). On MT6985 with Android 13's kbase, the acquire fence of a presented frame did not signal within 200 ms; the host dropped the frame, and a boot's only frame left the screen black.
+
+On arch 11 and older, create the sync file right after the submission as r10 did. Keep the lazy path where it was measured.
+
+Upstream-Status: Pending
+Signed-off-by: LingyeSoul <57278745+LingyeSoul@users.noreply.github.com>
+---
+ src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+index 8df883772b39dd668c747840ee4ef9d8ffaf45ee..a9154560505bea26f3652f8aa0411f6573505310 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_gpu_queue.c
+@@ -1666,8 +1666,18 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
+       uint32_t handles[vk_submit->signal_count];
+       for (uint32_t i = 0; i < vk_submit->signal_count; i++)
+          handles[i] = vk_sync_as_drm_syncobj(vk_submit->signals[i].sync)->syncobj;
+-      /* The sync file is made only if one is exported (ks_lazy_fence). */
+       pan_kmod_kbase_sync_attach_csf(handles, vk_submit->signal_count, queue->kbase_group, seq);
++      /* On arch 11 and older, which the lazy sync file was not tested on, make the sync file
++       * here as before: made only when exported, the acquire fence of a presented frame did not
++       * signal on the Mali-G715 (MT6985, Android 13 kbase), and the host dropped the boot's
++       * only frame. */
++      if (pan_arch(dev->kmod.dev->props.gpu_id) <= 11) {
++         const int fd = pan_kmod_kbase_csf_fence_fd(queue->kbase_group, seq);
++         if (fd >= 0) {
++            pan_kmod_kbase_sync_attach_fd(handles, vk_submit->signal_count, fd);
++            close(fd);
++         }
++      }
+    }
+ 
+    if (PANVK_DEBUG(SYNC) || PANVK_DEBUG(TRACE)) {
